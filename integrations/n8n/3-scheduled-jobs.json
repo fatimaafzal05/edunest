@@ -1,0 +1,61 @@
+{
+  "name": "EduNest - Scheduled jobs (weekly owner summary, fee reminders)",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [{ "field": "weeks", "triggerAtDay": [1], "triggerAtHour": 8 }] } },
+      "id": "c1",
+      "name": "Every Monday 8:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EDUNEST_API }}/api/integrations/n8n/weekly-summary",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-Integration-Key", "value": "={{ $env.EDUNEST_INTEGRATION_KEY }}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": { "timeout": 300000 }
+      },
+      "id": "c2",
+      "name": "AI weekly summary to each owner (WhatsApp)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 0]
+    },
+    {
+      "parameters": { "rule": { "interval": [{ "field": "months", "triggerAtDayOfMonth": 12, "triggerAtHour": 10 }] } },
+      "id": "c3",
+      "name": "12th of every month 10:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EDUNEST_API }}/api/integrations/n8n/fee-reminders",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-Integration-Key", "value": "={{ $env.EDUNEST_INTEGRATION_KEY }}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"ai\": true, \"lang\": \"roman_urdu\", \"minAmount\": 500}",
+        "options": { "timeout": 600000 }
+      },
+      "id": "c4",
+      "name": "AI-personalised fee reminders to defaulters",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 200]
+    }
+  ],
+  "connections": {
+    "Every Monday 8:00": { "main": [[{ "node": "AI weekly summary to each owner (WhatsApp)", "type": "main", "index": 0 }]] },
+    "12th of every month 10:00": { "main": [[{ "node": "AI-personalised fee reminders to defaulters", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "timezone": "Asia/Karachi" },
+  "active": false
+}

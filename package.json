@@ -1,0 +1,14 @@
+{
+  "name": "edunest",
+  "private": true,
+  "description": "EduNest school ERP: run API and web app together",
+  "scripts": {
+    "setup": "npm install && npm --prefix server install && npm --prefix client install && node scripts/make-env.mjs",
+    "seed": "npm --prefix server run seed",
+    "dev": "concurrently -k -n api,web -c green,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix client run build"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

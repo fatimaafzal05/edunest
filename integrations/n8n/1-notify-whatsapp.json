@@ -1,0 +1,82 @@
+{
+  "name": "EduNest - Deliver notifications via WAHA",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "edunest-notify", "responseMode": "onReceived", "options": {} },
+      "id": "a1",
+      "name": "EduNest outbox webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "edunest-notify"
+    },
+    {
+      "parameters": { "amount": 2 },
+      "id": "a2",
+      "name": "Throttle 2s (protects the WhatsApp number)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [220, 0],
+      "webhookId": "edunest-notify-wait"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAHA_URL }}/api/sendText",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-Api-Key", "value": "={{ $env.WAHA_API_KEY }}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $env.WAHA_SESSION || 'default', chatId: $('EduNest outbox webhook').item.json.body.chatId, text: $('EduNest outbox webhook').item.json.body.body }) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "a3",
+      "name": "WAHA sendText",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EDUNEST_API }}/api/integrations/outbox/{{ $('EduNest outbox webhook').item.json.body.id }}/status",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-Integration-Key", "value": "={{ $env.EDUNEST_INTEGRATION_KEY }}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"status\":\"sent\"}",
+        "options": {}
+      },
+      "id": "a4",
+      "name": "Mark sent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, -80]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EDUNEST_API }}/api/integrations/outbox/{{ $('EduNest outbox webhook').item.json.body.id }}/status",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-Integration-Key", "value": "={{ $env.EDUNEST_INTEGRATION_KEY }}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'failed', error: $json.error?.message || 'WAHA error' }) }}",
+        "options": {}
+      },
+      "id": "a5",
+      "name": "Mark failed (backend retries every 15 min)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 100]
+    }
+  ],
+  "connections": {
+    "EduNest outbox webhook": { "main": [[{ "node": "Throttle 2s (protects the WhatsApp number)", "type": "main", "index": 0 }]] },
+    "Throttle 2s (protects the WhatsApp number)": { "main": [[{ "node": "WAHA sendText", "type": "main", "index": 0 }]] },
+    "WAHA sendText": { "main": [[{ "node": "Mark sent", "type": "main", "index": 0 }], [{ "node": "Mark failed (backend retries every 15 min)", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false
+}

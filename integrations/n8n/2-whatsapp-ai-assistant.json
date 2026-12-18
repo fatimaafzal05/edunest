@@ -1,0 +1,109 @@
+{
+  "name": "EduNest - WhatsApp AI assistant (WAHA inbound)",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "waha-inbound", "responseMode": "onReceived", "options": {} },
+      "id": "b1",
+      "name": "WAHA webhook (event: message)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "waha-inbound"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose" },
+          "combinator": "and",
+          "conditions": [
+            { "leftValue": "={{ $json.body.event }}", "rightValue": "message", "operator": { "type": "string", "operation": "equals" } },
+            { "leftValue": "={{ $json.body.payload.fromMe }}", "rightValue": true, "operator": { "type": "boolean", "operation": "notEquals" } },
+            { "leftValue": "={{ $json.body.payload.from }}", "rightValue": "@g.us", "operator": { "type": "string", "operation": "notEndsWith" } }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b2",
+      "name": "Direct incoming message?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAHA_URL }}/api/startTyping",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-Api-Key", "value": "={{ $env.WAHA_API_KEY }}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $json.body.session, chatId: $json.body.payload.from }) }}",
+        "options": {}
+      },
+      "id": "b3",
+      "name": "Show typing…",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, -20],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EDUNEST_API }}/api/integrations/whatsapp/inbound",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-Integration-Key", "value": "={{ $env.EDUNEST_INTEGRATION_KEY }}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('WAHA webhook (event: message)').item.json.body) }}",
+        "options": { "timeout": 120000 }
+      },
+      "id": "b4",
+      "name": "EduNest: identify sender, AI answer or helpdesk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, -20]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose" },
+          "combinator": "and",
+          "conditions": [{ "leftValue": "={{ $json.reply }}", "rightValue": "", "operator": { "type": "string", "operation": "notEmpty", "singleValue": true } }]
+        },
+        "options": {}
+      },
+      "id": "b5",
+      "name": "Has reply?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, -20]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAHA_URL }}/api/sendText",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-Api-Key", "value": "={{ $env.WAHA_API_KEY }}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $('WAHA webhook (event: message)').item.json.body.session, chatId: $('WAHA webhook (event: message)').item.json.body.payload.from, text: $json.reply }) }}",
+        "options": {}
+      },
+      "id": "b6",
+      "name": "WAHA reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, -40]
+    }
+  ],
+  "connections": {
+    "WAHA webhook (event: message)": { "main": [[{ "node": "Direct incoming message?", "type": "main", "index": 0 }]] },
+    "Direct incoming message?": { "main": [[{ "node": "Show typing…", "type": "main", "index": 0 }], []] },
+    "Show typing…": { "main": [[{ "node": "EduNest: identify sender, AI answer or helpdesk", "type": "main", "index": 0 }]] },
+    "EduNest: identify sender, AI answer or helpdesk": { "main": [[{ "node": "Has reply?", "type": "main", "index": 0 }]] },
+    "Has reply?": { "main": [[{ "node": "WAHA reply", "type": "main", "index": 0 }], []] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false
+}
