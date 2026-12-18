@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -42,6 +45,14 @@ export function createApp() {
   app.use('/api/parent', parentRoutes);
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
+
+  // One-service deploy (e.g. Render free plan): serve the built React app from client/dist when it exists.
+  // In Docker the web container (nginx) serves it instead, so this does nothing there.
+  const clientDist = process.env.CLIENT_DIST || fileURLToPath(new URL('../../client/dist', import.meta.url));
+  if (fs.existsSync(path.join(clientDist, 'index.html'))) {
+    app.use(express.static(clientDist, { index: false, maxAge: '1h' }));
+    app.use((req, res, next) => (req.method === 'GET' ? res.sendFile(path.join(clientDist, 'index.html')) : next()));
+  }
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
