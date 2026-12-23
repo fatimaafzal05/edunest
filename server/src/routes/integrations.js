@@ -5,17 +5,38 @@ import rateLimit from 'express-rate-limit';
 import { School, Family, User, Outbox, Inquiry, Thread, Student } from '../models/index.js';
 import { integrationAuth, auth } from '../middleware/auth.js';
 import { asyncH, normalizePhone, money } from '../utils/helpers.js';
-import { ask, aiEnabled, aiProvider, aiModel } from '../services/ai/assistant.js';
+import { ask, aiEnabled } from '../services/ai/assistant.js';
 import { classifyMessage, weeklySummary, draftFeeReminder } from '../services/ai/features.js';
-import { notify, wahaSendText, wahaStatus, phoneFromChatId, retryFailed } from '../services/whatsapp.js';
-import { chatwootEnabled, replyInConversation, privateNote, handoffToHuman, addLabels, downloadAttachment } from '../services/chatwoot.js';
-import { transcribeAudio } from '../services/ai/gemini.js';
+import { notify, wahaSendText, wahaStatus, phoneFromChatId, resolvePhoneFromLid, retryFailed } from '../services/whatsapp.js';
+import { chatwootEnabled, replyInConversation, privateNote, handoffToHuman, addLabels } from '../services/chatwoot.js';
 import { defaulters, applyLateFees } from '../services/fees.js';
 
 const r = Router();
 
 // Match the 10 trailing digits so 0300..., +92300... and 92300... are the same person.
 const tail = (p) => normalizePhone(p).slice(-10);
+
+function chatwootPhone(e) {
+  const candidates = [
+    e.sender?.phone_number,
+    e.conversation?.meta?.sender?.phone_number,
+  ];
+  for (const candidate of candidates) {
+    const digits = String(candidate || '').replace(/\D/g, '');
+    if (digits.length >= 10) return normalizePhone(digits);
+  }
+
+  const custom = e.conversation?.meta?.sender?.custom_attributes || e.sender?.custom_attributes || {};
+  const jid = custom.waha_whatsapp_jid || custom.waha_whatsapp_chat_id || custom.waha_whatsapp_lid;
+  if (jid) {
+    const digits = String(jid).replace(/\D/g, '');
+    if (digits.length >= 10) return normalizePhone(digits);
+  }
+
+  const json = JSON.stringify(e);
+  const match = json.match(/(?:^|[^0-9])(92\d{10})(?:[^0-9]|$)/);
+  return match ? normalizePhone(match[1]) : null;
+}
 
 /** Work out who is messaging: the owner, a parent family, or unknown. */
 export async function identify(phone) {
@@ -57,14 +78,8 @@ export async function handleInbound(phone, text) {
       return { reply: 'Shukriya! Your message has been passed to the school staff and they will reply soon. / آپ کا پیغام اسکول کے عملے کو بھیج دیا گیا ہے۔', handled: 'helpdesk', triage, who, threadId: t._id };
     }
   }
-  try {
-    const { reply, tools } = await ask(who, text, { channel: 'whatsapp' });
-    return { reply, handled: 'ai', tools, who };
-  } catch (err) {
-    // AI provider down, out of quota or misconfigured: answer politely instead of failing the webhook.
-    console.error('AI error on inbound message:', err.message);
-    return { reply: 'Sorry, the assistant is not available right now. Please try again later or contact the school office.', handled: 'ai_error', who };
-  }
+  const { reply, tools } = await ask(who, text, { channel: 'whatsapp' });
+  return { reply, handled: 'ai', tools, who };
 }
 
 // ---------- WhatsApp inbound (WAHA webhook directly, or forwarded by n8n) ----------
@@ -73,7 +88,11 @@ r.post('/whatsapp/inbound', integrationAuth, asyncH(async (req, res) => {
   const p = req.body.payload || req.body;
   if (req.body.event && req.body.event !== 'message') return res.json({ ignored: true });
   if (p.fromMe || String(p.from || '').endsWith('@g.us')) return res.json({ ignored: true });
-  const phone = p.phone || phoneFromChatId(p.from);
+  const senderId = String(p.from || '');
+  const alternate = p._data?.key?.remoteJidAlt || p._data?.Info?.SenderAlt || p._data?.info?.senderAlt || '';
+  let phone = p.phone || (/@(?:c\.us|s\.whatsapp\.net)$/.test(alternate) ? phoneFromChatId(alternate) : null);
+  if (!phone && senderId.endsWith('@lid')) phone = await resolvePhoneFromLid(senderId);
+  if (!phone) phone = phoneFromChatId(senderId);
   const text = String(p.text || p.body || '').trim();
   if (!phone || !text) return res.json({ ignored: true });
 
@@ -93,32 +112,9 @@ r.post('/chatwoot/bot', integrationAuth, asyncH(async (req, res) => {
   if (e.event !== 'message_created' || e.message_type !== 'incoming' || !chatwootEnabled()) return;
   const conversationId = e.conversation?.id;
   if (e.conversation?.status && e.conversation.status !== 'pending') return; // a human already owns it
-  const phone = e.sender?.phone_number || e.conversation?.meta?.sender?.phone_number;
-  // No phone number: not a WhatsApp contact (e.g. WAHA's "WhatsApp Integration" status/command conversation).
-  // Answering it would make WAHA treat the reply as a command, so leave it alone.
-  if (!phone || normalizePhone(phone).length < 10) return;
+  const phone = chatwootPhone(e);
   try {
-    let text = String(e.content || '').trim();
-    // Voice notes arrive as an audio attachment: transcribe it and treat the transcript as the message.
-    const audio = (e.attachments || []).find((a) => a.file_type === 'audio' && a.data_url);
-    if (audio) {
-      let transcript = '';
-      try {
-        if (!process.env.GEMINI_API_KEY) throw new Error('voice notes need GEMINI_API_KEY');
-        const { buffer, mimeType } = await downloadAttachment(audio.data_url);
-        transcript = await transcribeAudio(buffer, mimeType);
-      } catch (err) {
-        console.error('voice note transcription failed:', err.message);
-      }
-      if (!transcript) {
-        await replyInConversation(conversationId, 'Sorry, I could not understand the voice message. Please type your question or try again. / معذرت، وائس میسج سمجھ نہیں آیا، براہ کرم لکھ کر بھیجیں۔');
-        return;
-      }
-      await privateNote(conversationId, `🎤 Voice note transcript: "${transcript}"`);
-      text = [text, transcript].filter(Boolean).join('\n');
-    }
-    if (!text) return; // stickers, images etc. without text: leave for staff
-    const out = await handleInbound(phone, text);
+    const out = await handleInbound(phone, String(e.content || ''));
     if (out.handled === 'helpdesk') {
       await privateNote(conversationId, `EduNest AI: needs a person (${out.triage?.intent}, urgency ${out.triage?.urgency}). Logged to helpdesk.`);
       await addLabels(conversationId, ['needs-human', out.triage?.intent].filter(Boolean));
@@ -192,7 +188,7 @@ r.get('/status', auth, asyncH(async (req, res) => {
     Outbox.aggregate([{ $match: { schoolId: req.schoolId } }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
   ]);
   res.json({
-    ai: { enabled: aiEnabled(), provider: aiProvider(), model: aiModel() },
+    ai: { enabled: aiEnabled(), model: process.env.AI_MODEL || 'gemini-3.5-flash-lite' },
     waha, chatwoot: { configured: chatwootEnabled(), url: process.env.CHATWOOT_URL || null },
     n8n: { configured: Boolean(process.env.N8N_NOTIFY_WEBHOOK), webhook: process.env.N8N_NOTIFY_WEBHOOK || null },
     outbox: Object.fromEntries(counts.map((c) => [c._id, c.n])),

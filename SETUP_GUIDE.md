@@ -181,19 +181,19 @@ The assistant is **read-only**: it can look things up but cannot change data. Th
 | Service | Address |
 |---|---|
 | EduNest app | http://localhost:8080 |
-| WAHA dashboard | http://localhost:3000/dashboard (user `admin`, your `WAHA_DASHBOARD_PASSWORD`) |
-| n8n | http://localhost:5678 |
+| WAHA dashboard | http://localhost:3002/dashboard (user `admin`, your `WAHA_DASHBOARD_PASSWORD`) |
+| n8n | http://localhost:5679 |
 
 ### 5.2 Connect WhatsApp (WAHA)
 
-1. Open http://localhost:3000/dashboard and sign in.
+1. Open http://localhost:3002/dashboard and sign in.
 2. Start the session named **`default`**.
 3. A QR code appears. On the school phone: **WhatsApp → Settings → Linked devices → Link a device**, scan it.
 4. Status should change to **WORKING**.
 
 ### 5.3 Set up n8n
 
-1. Open http://localhost:5678 and create the n8n owner account (local, first time only).
+1. Open http://localhost:5679 and create the n8n owner account (local, first time only).
 2. **Workflows → Import from file**, and import each of these from the `integrations/n8n` folder:
    - `1-notify-whatsapp.json`: sends every outgoing message through WAHA and tells EduNest whether it was sent.
    - `2-whatsapp-ai-assistant.json`: receives WhatsApp messages and sends back the AI's reply.

@@ -1,32 +1,25 @@
-import Anthropic from '@anthropic-ai/sdk';
 import mongoose from 'mongoose';
+import axios from 'axios';
 import { OWNER_TOOLS, PARENT_TOOLS, runTool } from './tools.js';
 import { School } from '../../models/index.js';
 import { today } from '../../utils/helpers.js';
-import * as gemini from './gemini.js';
 
-const MODEL = () => process.env.AI_MODEL || 'claude-opus-5-5';
+const MODEL = () => process.env.AI_MODEL || 'gemini-3.5-flash-lite';
 const MAX_TOOL_ROUNDS = 8;
 
-let client;
-const anthropicConfigured = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_PROFILE || process.env.AI_ENABLED === 'true');
-
-/** 'anthropic' | 'gemini' | null. AI_PROVIDER forces one; otherwise Claude wins when both are configured. */
-export function aiProvider() {
-  const forced = String(process.env.AI_PROVIDER || '').toLowerCase();
-  if (forced === 'gemini') return process.env.GEMINI_API_KEY ? 'gemini' : null;
-  if (forced === 'anthropic') return anthropicConfigured() ? 'anthropic' : null;
-  if (anthropicConfigured()) return 'anthropic';
-  if (process.env.GEMINI_API_KEY) return 'gemini';
-  return null;
-}
-export const aiModel = () => (aiProvider() === 'gemini' ? gemini.GEMINI_MODEL() : MODEL());
 export function aiEnabled() {
-  return aiProvider() !== null;
+  return Boolean(process.env.GEMINI_API_KEY || process.env.AI_ENABLED === 'true');
 }
-function claude() {
-  if (!client) client = new Anthropic(); // resolves ANTHROPIC_API_KEY or an `ant auth login` profile
-  return client;
+
+function geminiSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(geminiSchema);
+  const cleaned = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === 'additionalProperties' || key === '$schema') continue;
+    cleaned[key] = typeof value === 'object' ? geminiSchema(value) : value;
+  }
+  return cleaned;
 }
 
 // One conversation per user (web) or per phone number (WhatsApp). Only plain text turns are stored.
@@ -42,17 +35,74 @@ export const AiConversation = mongoose.models.AiConversation || mongoose.model('
  * so a declined request is retried on a fallback model automatically.
  */
 export async function callClaude(params) {
-  const res = await claude().beta.messages.create({
-    model: MODEL(),
-    max_tokens: 16000,
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    ...params,
-  });
-  return res;
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error('GEMINI_API_KEY is not configured');
+
+  const functionDeclarations = (params.tools || []).map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: geminiSchema(tool.input_schema),
+  }));
+  const contents = (params.messages || []).map((message) => ({
+    role: message.role === 'assistant' ? 'model' : 'user',
+    parts: typeof message.content === 'string'
+      ? [{ text: message.content }]
+      : Array.isArray(message.content)
+        ? message.content.map((part) => part.type === 'text'
+          ? { text: part.text }
+          : part.type === 'tool_result'
+            ? { functionResponse: { name: part.tool_use_id, response: { result: part.content } } }
+            : part.type === 'tool_use'
+              ? {
+                functionCall: { name: part.name, args: part.input || {}, id: part.id },
+                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+              }
+              : { text: JSON.stringify(part) })
+        : [{ text: JSON.stringify(message.content) }],
+  }));
+
+  const generationConfig = { temperature: 0.2 };
+  if (params.output_config?.format?.type === 'json_schema') {
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = geminiSchema(params.output_config.format.schema);
+  }
+
+  const body = {
+    systemInstruction: { parts: [{ text: params.system || '' }] },
+    contents,
+    generationConfig,
+  };
+  if (functionDeclarations.length) body.tools = [{ functionDeclarations }];
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL()}:generateContent?key=${encodeURIComponent(key)}`;
+  const { data } = await axios.post(url, body, { timeout: 120000 });
+  const candidate = data.candidates?.[0];
+  const parts = candidate?.content?.parts || [];
+  const calls = parts
+    .filter((part) => part.functionCall)
+    .map((part) => ({
+      id: part.functionCall.id || part.functionCall.name,
+      name: part.functionCall.name,
+      input: part.functionCall.args || {},
+      thoughtSignature: part.thoughtSignature,
+    }));
+
+  return {
+    stop_reason: calls.length ? 'tool_use' : 'end_turn',
+    content: [
+      ...parts.filter((part) => part.text).map((part) => ({ type: 'text', text: part.text })),
+      ...calls.map((call) => ({
+        type: 'tool_use',
+        id: call.id,
+        name: call.name,
+        input: call.input,
+        thoughtSignature: call.thoughtSignature,
+      })),
+    ],
+  };
 }
 
-const textOf = (msg) => msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+const textOf = (res) => res.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
 
 function systemPrompt(school, ctx) {
   const who = ctx.role === 'parent'
@@ -74,7 +124,7 @@ function systemPrompt(school, ctx) {
  */
 export async function ask(ctx, question, { channel = 'web' } = {}) {
   if (!aiEnabled()) {
-    return { reply: 'The AI assistant is not configured yet. Ask your administrator to set ANTHROPIC_API_KEY or GEMINI_API_KEY on the server.', tools: [] };
+    return { reply: 'The AI assistant is not configured yet. Ask your administrator to set GEMINI_API_KEY on the server.', tools: [] };
   }
   const school = await School.findById(ctx.schoolId).lean();
   if (ctx.role === 'parent' && school?.settings?.parentAI === false) {
@@ -93,8 +143,7 @@ export async function ask(ctx, question, { channel = 'web' } = {}) {
   const used = [];
 
   let final;
-  if (aiProvider() === 'gemini') final = await geminiLoop(ctx, systemPrompt(school, ctx), tools, messages, used);
-  else for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
     const res = await callClaude({
       system: systemPrompt(school, ctx),
       tools,
@@ -135,51 +184,12 @@ export async function ask(ctx, question, { channel = 'web' } = {}) {
   return { reply: final, tools: used, channel };
 }
 
-/** The same read-only tool loop as above, in the OpenAI chat format Gemini's compatible endpoint uses. */
-async function geminiLoop(ctx, system, tools, history, used) {
-  const messages = [{ role: 'system', content: system }, ...history];
-  const oaTools = gemini.toOpenAITools(tools);
-  for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
-    const res = await gemini.chat({ messages, tools: oaTools });
-    const choice = res.choices?.[0];
-    const msg = choice?.message || {};
-    const calls = msg.tool_calls || [];
-    if (!calls.length) {
-      if (choice?.finish_reason === 'content_filter') return 'Sorry, I can\'t help with that request.';
-      return String(msg.content || '').trim() || 'I could not find an answer.';
-    }
-    // Send the assistant message back unchanged: it can carry Gemini's thought signatures.
-    messages.push(msg);
-    const results = await Promise.all(calls.map(async (c) => {
-      used.push(c.function.name);
-      let content;
-      try {
-        const input = c.function.arguments ? JSON.parse(c.function.arguments) : {};
-        content = JSON.stringify(await runTool(ctx, c.function.name, input)).slice(0, 20000);
-      } catch (e) {
-        content = `Error: ${e.message}`;
-      }
-      return { role: 'tool', tool_call_id: c.id, content };
-    }));
-    messages.push(...results);
-  }
-  return null; // caller turns this into "too many lookups"
-}
-
 export async function resetConversation(schoolId, key) {
   await AiConversation.deleteOne({ schoolId, key });
 }
 
 /** Single-shot JSON generation with a JSON schema (structured outputs). */
 export async function generateJSON({ system, prompt, schema, effort = 'low' }) {
-  if (aiProvider() === 'gemini') {
-    const res = await gemini.chat({
-      messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
-      response_format: { type: 'json_schema', json_schema: { name: 'result', schema: gemini.cleanSchema(schema) } },
-      ...(effort === 'low' ? {} : { reasoning_effort: 'medium' }), // Gemini answers fastest with its own default thinking
-    });
-    return JSON.parse(gemini.unfence(res.choices?.[0]?.message?.content));
-  }
   const res = await callClaude({
     system,
     messages: [{ role: 'user', content: prompt }],
@@ -190,13 +200,6 @@ export async function generateJSON({ system, prompt, schema, effort = 'low' }) {
 }
 
 export async function generateText({ system, prompt, effort = 'low' }) {
-  if (aiProvider() === 'gemini') {
-    const res = await gemini.chat({
-      messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
-      ...(effort === 'low' ? {} : { reasoning_effort: 'medium' }), // Gemini answers fastest with its own default thinking
-    });
-    return String(res.choices?.[0]?.message?.content || '').trim();
-  }
   const res = await callClaude({ system, messages: [{ role: 'user', content: prompt }], output_config: { effort } });
   if (res.stop_reason === 'refusal') throw new Error('The AI declined this request');
   return textOf(res);
