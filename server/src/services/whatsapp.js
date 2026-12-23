@@ -10,6 +10,16 @@ function waha() {
 
 export const chatIdFor = (phone) => `${normalizePhone(phone)}@c.us`;
 export const phoneFromChatId = (chatId) => String(chatId || '').split('@')[0];
+export async function resolvePhoneFromLid(lid) {
+  if (!process.env.WAHA_URL || !lid) return null;
+  try {
+    const session = process.env.WAHA_SESSION || 'default';
+    const { data } = await waha().get('/api/' + encodeURIComponent(session) + '/lids/' + encodeURIComponent(String(lid).replace(/@lid$/, '')));
+    return data?.pn ? phoneFromChatId(data.pn) : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function wahaSendText(phone, text) {
   if (!process.env.WAHA_URL) throw new Error('WAHA_URL not configured');

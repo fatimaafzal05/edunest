@@ -18,13 +18,8 @@ services:
       MONGO_URI: mongodb://mongo:27017/edunest
       JWT_SECRET: ${JWT_SECRET}
       CLIENT_URL: ${PUBLIC_URL:-http://localhost:8080}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
-      AI_MODEL: ${AI_MODEL:-claude-opus-5-5}
-      # Free alternative: Google Gemini, used when ANTHROPIC_API_KEY is empty
-      GEMINI_API_KEY: ${GEMINI_API_KEY}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-flash-lite-latest}
-      GEMINI_FALLBACK_MODEL: ${GEMINI_FALLBACK_MODEL:-gemini-flash-latest}
-      AI_PROVIDER: ${AI_PROVIDER:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gemini-3.5-flash-lite}
       INTEGRATION_API_KEY: ${INTEGRATION_API_KEY}
       WAHA_URL: http://waha:3000
       WAHA_SESSION: default
@@ -40,38 +35,32 @@ services:
     depends_on: [api]
     ports: ["8080:80"]
 
-  # WhatsApp HTTP API: scan the QR once at http://localhost:3000/dashboard with the school's own number
+  # WhatsApp HTTP API: scan the QR once at http://localhost:3002/dashboard with the school's own number
   waha:
     image: devlikeapro/waha:latest
     restart: unless-stopped
-    ports: ["3000:3000"]
+    ports: ["3002:3000"]
     environment:
       WAHA_API_KEY: ${WAHA_API_KEY}
-      # GOWS (no browser) is lighter and more reliable than WEBJS, which can time out during QR login
       WHATSAPP_DEFAULT_ENGINE: GOWS
-      WHATSAPP_HOOK_URL: http://n8n:5678/webhook/waha-inbound
-      WHATSAPP_HOOK_EVENTS: message
-      # WAHA Chatwoot app (WhatsApp <-> Chatwoot inbox); configured through the WAHA API, not here
-      WAHA_APPS_ENABLED: "True"
       WAHA_APPS_ON: chatwoot
+      WAHA_APPS_ENABLED: "True"
       WAHA_API_KEY_PLAIN: ${WAHA_API_KEY}
       REDIS_URL: redis://waha-redis:6379
+      WHATSAPP_HOOK_URL: http://n8n:5678/webhook/waha-inbound
+      WHATSAPP_HOOK_EVENTS: message
       WAHA_DASHBOARD_USERNAME: ${WAHA_DASHBOARD_USERNAME:-admin}
       WAHA_DASHBOARD_PASSWORD: ${WAHA_DASHBOARD_PASSWORD}
     volumes: [waha:/app/.sessions]
-    depends_on: [waha-redis]
 
-  # Queue for WAHA apps (Chatwoot app)
   waha-redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: redis-server --appendonly yes
-    volumes: [waha-redis:/data]
 
   n8n:
     image: n8nio/n8n:latest
     restart: unless-stopped
-    ports: ["5678:5678"]
+    ports: ["5679:5678"]
     environment:
       GENERIC_TIMEZONE: Asia/Karachi
       TZ: Asia/Karachi
@@ -97,9 +86,6 @@ services:
     profiles: [chatwoot]
     image: redis:7-alpine
     restart: unless-stopped
-    # appendonly + a named volume: keeps Chatwoot's state (e.g. the first-signup flag, queued jobs) across restarts
-    command: redis-server --appendonly yes
-    volumes: [chatwoot-redis:/data]
 
   chatwoot:
     profiles: [chatwoot]
@@ -118,7 +104,7 @@ services:
       REDIS_URL: redis://chatwoot-redis:6379
       RAILS_ENV: production
       INSTALLATION_ENV: docker
-      # The Agent Bot URL is the api container (http://api:5000), a private Docker address that Chatwoot blocks by default
+      # the bot (http://api:5000) and WAHA (http://waha:3000) are private Docker addresses
       SAFE_FETCH_ALLOW_PRIVATE_NETWORK: "true"
 
   chatwoot-worker:
@@ -132,7 +118,5 @@ services:
 volumes:
   mongo:
   waha:
-  waha-redis:
   n8n:
   chatwoot-pg:
-  chatwoot-redis:

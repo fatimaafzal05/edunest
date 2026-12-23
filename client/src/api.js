@@ -1,4 +1,5 @@
 const TOKEN_KEY = 'edunest_token';
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
 export const setToken = (t) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY));
@@ -7,7 +8,7 @@ export async function api(path, { method = 'GET', body, raw } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   const t = getToken();
   if (t) headers.Authorization = `Bearer ${t}`;
-  const res = await fetch(`/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(`${API_BASE}/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
   if (raw) return res;
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && t) {

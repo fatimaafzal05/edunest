@@ -102,7 +102,7 @@ r.get('/defaulters', requirePerm('fees.view'), asyncH(async (req, res) => {
   res.json(rows);
 }));
 
-// Send reminders to selected defaulters. With ai=true each message is personalised by Claude.
+// Send reminders to selected defaulters. With ai=true each message is personalised by Gemini.
 r.post('/reminders', requirePerm('fees.collect'), asyncH(async (req, res) => {
   const { familyIds, ai = false, lang = 'roman_urdu', template } = req.body;
   const school = await School.findById(req.schoolId).lean();

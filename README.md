@@ -1,4 +1,10 @@
-# EduNest: school ERP with an AI assistant (MERN + Claude + WAHA + n8n + Chatwoot)
+# EduNest: school ERP with an AI assistant (MERN + Gemini + WAHA + n8n + Chatwoot)
+
+## Live deployment
+
+- Production: https://edunest-g353.vercel.app
+- Demo login: `owner@demo.school`
+- Demo password: `demo12345`
 
 A cloud school management system for K-12 private schools: fees and family ledgers, attendance with QR cards,
 exams and report cards, double-entry accounts, payroll, a parent portal, WhatsApp alerts, and a read-only
@@ -78,8 +84,8 @@ docker compose exec api node src/seed.js   # optional demo data
 ```
 
 * App: http://localhost:8080
-* WAHA dashboard: http://localhost:3000/dashboard. Start the `default` session and scan the QR with the **school's own WhatsApp number**.
-* n8n: http://localhost:5678. Import the three files from `integrations/n8n/` (they are also mounted at `/workflows`), then activate them.
+* WAHA dashboard: http://localhost:3002/dashboard. Start the `default` session and scan the QR with the **school's own WhatsApp number**.
+* n8n: http://localhost:5679. Import the three files from `integrations/n8n/` (they are also mounted at `/workflows`), then activate them.
 * Chatwoot (optional): `docker compose --profile chatwoot up -d`, then open http://localhost:3001.
 
 ## Modules
@@ -110,8 +116,6 @@ lookup tools in `tools.js` (24 for owners, 8 family-scoped ones for parents). It
 7. **Message triage**: inbound parent WhatsApp messages are classified. Leave requests, complaints and urgent messages go to the human helpdesk or a Chatwoot agent; everything else gets an AI answer.
 
 Requests use the beta endpoint with server-side refusal fallback (`fallbacks: "default"`) and `effort: "low"` for chat-speed answers.
-**Free alternative: Google Gemini.** Leave `ANTHROPIC_API_KEY` empty and set `GEMINI_API_KEY` (free key from https://aistudio.google.com/apikey; model via `GEMINI_MODEL`, default `gemini-flash-lite-latest`, falling back to `gemini-flash-latest` when it is overloaded). All AI features then run on Gemini through its OpenAI-compatible endpoint (`server/src/services/ai/gemini.js`). If both keys are set Claude is used; `AI_PROVIDER=gemini|anthropic` forces one. Note: on Google's free tier your prompts (which include school data) may be used to improve Google's models.
-
 For local development you can run `ant auth login` instead of setting `ANTHROPIC_API_KEY`, but then set `AI_ENABLED=true` so the server knows AI is available.
 
 ## How WhatsApp, n8n and Chatwoot fit together
